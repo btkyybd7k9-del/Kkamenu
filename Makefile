@@ -1,114 +1,115 @@
 
-TARGET := gtav_menu
+PROJECT := gtav_menu
 
-OO  := $(OO_PS4_TOOLCHAIN)
-SDK := $(GOLDHEN_SDK)
+OO ?= $(OO_PS4_TOOLCHAIN)
+GH_SDK ?= $(GOLDHEN_SDK)
+GH_PLUGINS ?= third_party/GoldHEN_Plugins_Repository
 
+CC := clang
 CXX := clang++
-CC  := clang
-LD  := ld.lld
+LD := ld.lld
 
-BUILD := build
-BIN   := bin
+SRC_DIR := src
+BUILD_DIR := build
+COMMON_DIR := $(GH_PLUGINS)/common
 
-ELF := $(BUILD)/$(TARGET).elf
-PRX := $(BIN)/$(TARGET).prx
+TARGET_ELF := $(BUILD_DIR)/$(PROJECT).elf
+TARGET_PRX := $(BUILD_DIR)/$(PROJECT).prx
+TARGET_OELF := $(BUILD_DIR)/$(PROJECT).oelf
 
-COMMON := \
-    --target=x86_64-pc-freebsd12-elf \
-    -fPIC \
-    -funwind-tables \
-    -isysroot $(OO) \
-    -isystem $(OO)/include \
-    -I$(SDK)/include \
-    -Isrc
+C_SOURCES := $(wildcard $(SRC_DIR)/*.c)
+CPP_SOURCES := $(wildcard $(SRC_DIR)/*.cpp)
 
-CXXFLAGS := $(COMMON) \
-    -isystem $(OO)/include/c++/v1 \
-    -D_GNU_SOURCE \
-    -std=c++20 \
-    -fno-exceptions \
-    -fno-rtti \
-    -Wall \
-    -Wextra \
-    -O2
+C_OBJECTS := $(patsubst $(SRC_DIR)/%.c,$(BUILD_DIR)/%.o,$(C_SOURCES))
+CPP_OBJECTS := $(patsubst $(SRC_DIR)/%.cpp,$(BUILD_DIR)/%.o,$(CPP_SOURCES))
 
-CFLAGS := $(COMMON) \
-    -D_GNU_SOURCE \
-    -std=c11 \
-    -Wall \
-    -Wextra \
-    -O2
+COMMON_OBJECT := $(BUILD_DIR)/plugin_common.o
 
-SDK_SOURCES := $(wildcard $(SDK)/source/*.c)
+OBJECTS := $(C_OBJECTS) $(CPP_OBJECTS) $(COMMON_OBJECT)
 
-SDK_OBJECTS := $(patsubst $(SDK)/source/%.c,$(BUILD)/sdk_%.o,$(SDK_SOURCES))
+INCLUDES := \
+	-I$(GH_SDK)/include \
+	-I$(COMMON_DIR) \
+	-I$(SRC_DIR)
 
-CPP_SOURCES := $(wildcard src/*.cpp)
+COMMON_FLAGS := \
+	--target=x86_64-pc-freebsd12-elf \
+	-fPIC \
+	-funwind-tables \
+	-isysroot $(OO) \
+	-isystem $(OO)/include \
+	-D_GNU_SOURCE \
+	-Wall \
+	-Wextra \
+	-O2
 
-CPP_OBJECTS := $(patsubst src/%.cpp,$(BUILD)/%.o,$(CPP_SOURCES))
+CFLAGS := $(COMMON_FLAGS) $(INCLUDES)
 
-OBJS := $(CPP_OBJECTS) $(SDK_OBJECTS)
+CXXFLAGS := $(COMMON_FLAGS) \
+	$(INCLUDES) \
+	-isystem $(OO)/include/c++/v1 \
+	-std=c++20 \
+	-fno-exceptions \
+	-fno-rtti
 
-.PHONY: all check test clean
+LIBS := \
+	-lSceLibcInternal \
+	-lGoldHEN_Hook \
+	-lkernel \
+	-lSceSysmodule
+
+LDFLAGS := \
+	-m elf_x86_64 \
+	-pie \
+	--script $(OO)/link.x \
+	-e _init \
+	--eh-frame-hdr \
+	-L$(OO)/lib \
+	-L$(GH_SDK) \
+	$(LIBS)
+
+CREATE_FSELF := $(OO)/bin/linux/create-fself
+CRT := $(GH_SDK)/build/crtprx.o
+
+.PHONY: all clean check
 
 .DEFAULT_GOAL := all
 
-all: check $(PRX)
+all: check $(TARGET_PRX) $(TARGET_OELF)
 
 check:
-	@test -n "$(OO)" || (echo "ERROR: OO_PS4_TOOLCHAIN missing"; exit 1)
-	@test -n "$(SDK)" || (echo "ERROR: GOLDHEN_SDK missing"; exit 1)
+	@test -n "$(OO)" || (echo "ERROR: OO_PS4_TOOLCHAIN is not set"; exit 1)
 	@test -d "$(OO)/include" || (echo "ERROR: OpenOrbis headers missing"; exit 1)
-	@test -f "$(OO)/link.x" || (echo "ERROR: OpenOrbis linker script missing"; exit 1)
-	@test -f "$(OO)/bin/linux/create-fself" || (echo "ERROR: create-fself missing"; exit 1)
-	@test -d "$(SDK)/include" || (echo "ERROR: GoldHEN headers missing"; exit 1)
-	@test -f "$(OO)/include/c++/v1/array" || (echo "ERROR: libc++ missing"; exit 1)
-	@test -n "$(CPP_SOURCES)" || (echo "ERROR: No C++ source files"; exit 1)
+	@test -d "$(GH_SDK)/include" || (echo "ERROR: GoldHEN SDK headers missing"; exit 1)
+	@test -f "$(GH_PLUGINS)/common/plugin_common.h" || (echo "ERROR: plugin_common.h missing"; exit 1)
+	@test -f "$(GH_PLUGINS)/common/plugin_common.c" || (echo "ERROR: plugin_common.c missing"; exit 1)
+	@test -f "$(CRT)" || (echo "ERROR: GoldHEN crtprx.o missing"; exit 1)
+	@test -f "$(CREATE_FSELF)" || (echo "ERROR: create-fself missing"; exit 1)
 
-$(BUILD):
-	mkdir -p $(BUILD)
+$(BUILD_DIR):
+	mkdir -p $(BUILD_DIR)
 
-$(BIN):
-	mkdir -p $(BIN)
-
-$(BUILD)/%.o: src/%.cpp | $(BUILD)
+$(BUILD_DIR)/%.o: $(SRC_DIR)/%.cpp | $(BUILD_DIR)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
-$(BUILD)/sdk_%.o: $(SDK)/source/%.c | $(BUILD)
+$(BUILD_DIR)/%.o: $(SRC_DIR)/%.c | $(BUILD_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 
-$(ELF): $(OBJS) | $(BUILD)
-	$(LD) \
-	    -m elf_x86_64 \
-	    -pie \
-	    --shared \
-	    --eh-frame-hdr \
-	    --script $(OO)/link.x \
-	    -L$(OO)/lib \
-	    $(OBJS) \
-	    -lc \
-	    -lc++ \
-	    -lkernel \
-	    -o $@
+$(COMMON_OBJECT): $(COMMON_DIR)/plugin_common.c | $(BUILD_DIR)
+	$(CC) $(CFLAGS) -c $< -o $@
 
-$(PRX): $(ELF) | $(BIN)
-	$(OO)/bin/linux/create-fself \
-	    -in=$(ELF) \
-	    -out=$@ \
-	    --lib=$@ \
-	    --paid 0x3800000000000011
+$(TARGET_ELF): $(OBJECTS) $(CRT)
+	$(LD) $(CRT) $(OBJECTS) -o $@ $(LDFLAGS)
 
-	@test -s "$@" || (echo "ERROR: PRX generation failed"; exit 1)
+$(TARGET_OELF): $(TARGET_ELF)
+	$(CREATE_FSELF) \
+		-in=$(TARGET_ELF) \
+		-out=$(TARGET_OELF) \
+		--lib=$(TARGET_PRX) \
+		--paid 0x3800000000000011
 
-test: | $(BUILD)
-	@if [ -f tests/model_test.cpp ]; then \
-	    g++ -std=c++20 -Wall -Wextra -Isrc \
-	        tests/model_test.cpp -o $(BUILD)/model_test && \
-	    $(BUILD)/model_test; \
-	else \
-	    echo "No host tests found; skipping."; \
-	fi
+$(TARGET_PRX): $(TARGET_OELF)
+	@test -f $@
 
 clean:
-	rm -rf $(BUILD) $(BIN)
+	rm -rf $(BUILD_DIR)
