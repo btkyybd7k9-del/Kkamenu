@@ -1,138 +1,25 @@
-name: Build PS4 PRX
-
-on:
-  push:
-  pull_request:
-  workflow_dispatch:
-
-permissions:
-  contents: read
-
-defaults:
-  run:
-    shell: bash
-
+name: build-prx
+on: [push, workflow_dispatch]
 jobs:
   build:
     runs-on: ubuntu-22.04
-
-    env:
-      OO_PS4_TOOLCHAIN: ${{ github.workspace }}/OpenOrbis/PS4Toolchain
-      GOLDHEN_SDK: ${{ github.workspace }}/third_party/GoldHEN_Plugins_SDK
-      GOLDHEN_PLUGINS: ${{ github.workspace }}/third_party/GoldHEN_Plugins_Repository
-
     steps:
-      - name: Checkout project
-        uses: actions/checkout@v4
-
-      - name: Install dependencies
+      - uses: actions/checkout@v4
+        with: { submodules: recursive }
+      - name: Tools
+        run: sudo apt-get update && sudo apt-get install -y clang lld make g++
+      - name: Host tests
+        run: make test
+      - name: OpenOrbis toolchain
+        run: git clone --depth 1 https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain.git "$HOME/oo"
+      - name: Build prx
+        env:
+          OO_PS4_TOOLCHAIN: ${{ github.workspace }}/../oo
+          GOLDHEN_SDK: ${{ github.workspace }}/third_party/GoldHEN_Plugins_SDK
         run: |
-          set -euo pipefail
-          sudo apt-get update
-          sudo apt-get install -y clang lld llvm make git curl
-
-      - name: Configure LLVM
-        run: |
-          set -euo pipefail
-
-          LLVM_AR="$(command -v llvm-ar || true)"
-
-          if [ -z "$LLVM_AR" ]; then
-            LLVM_AR="$(find /usr/lib/llvm-* -type f -name llvm-ar -perm -111 2>/dev/null | sort -V | tail -n 1)"
-          fi
-
-          test -n "$LLVM_AR"
-
-          mkdir -p "$RUNNER_TEMP/llvm-bin"
-          ln -sf "$LLVM_AR" "$RUNNER_TEMP/llvm-bin/llvm-ar"
-          echo "$RUNNER_TEMP/llvm-bin" >> "$GITHUB_PATH"
-
-      - name: Install OpenOrbis
-        run: |
-          set -euo pipefail
-
-          cd "$GITHUB_WORKSPACE"
-
-          curl -L --fail -o toolchain.tar.gz \
-            https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain/releases/download/v0.5.4/toolchain-llvm-18.tar.gz
-
-          echo "3c7cd5bb593ca74fa1c13fd59f3938dc0fc07985167f7275063019e63abe4526  toolchain.tar.gz" | sha256sum -c -
-
-          tar -xzf toolchain.tar.gz
-
-          test -d "$OO_PS4_TOOLCHAIN/include"
-
-      - name: Download GoldHEN SDK
-        run: |
-          set -euo pipefail
-
-          mkdir -p third_party
-
-          git clone --depth 1 \
-            https://github.com/GoldHEN/GoldHEN_Plugins_SDK.git \
-            "$GOLDHEN_SDK"
-
-      - name: Download GoldHEN Plugins Repository
-        run: |
-          set -euo pipefail
-
-          git clone --depth 1 \
-            https://github.com/GoldHEN/GoldHEN_Plugins_Repository.git \
-            "$GOLDHEN_PLUGINS"
-
-          test -f "$GOLDHEN_PLUGINS/common/plugin_common.h"
-
-      - name: Generate GoldHEN build information
-        run: |
-          set -euo pipefail
-
-          cd "$GOLDHEN_PLUGINS"
-
-          COMMIT="$(git rev-parse HEAD)"
-          BRANCH="main"
-          COMMIT_COUNT="$(git rev-list HEAD --count)"
-          BUILD_DATE="$(date '+%b %d %Y @ %T')"
-
-          cat > common/git_ver.h <<EOF
-          #pragma once
-          #define GIT_COMMIT "$COMMIT"
-          #define GIT_VER "$BRANCH"
-          #define GIT_NUM $COMMIT_COUNT
-          #define BUILD_DATE "$BUILD_DATE"
-          EOF
-
-          echo "Generated common/git_ver.h:"
-          cat common/git_ver.h
-
-          test -s common/git_ver.h
-
-      - name: Build GoldHEN SDK
-        run: |
-          set -euo pipefail
-
-          make -C "$GOLDHEN_SDK" clean
-          make -C "$GOLDHEN_SDK"
-
-          test -f "$GOLDHEN_SDK/build/crtprx.o"
-          test -f "$GOLDHEN_SDK/libGoldHEN_Hook.a"
-
-      - name: Build GTA V PRX
-        run: |
-          set -euo pipefail
-
-          make clean
+          ln -sfn "$HOME/oo" "$GITHUB_WORKSPACE/../oo"
           make
-
-      - name: Verify PRX output
-        run: |
-          set -euo pipefail
-
-          test -s build/gtav_menu.prx
-          file build/gtav_menu.prx
-
-      - name: Upload PRX
-        uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v4
         with:
-          name: gtav-menu-prx
-          path: build/gtav_menu.prx
-          if-no-files-found: error
+          name: gtav_menu_prx
+          path: bin/gtav_menu.prx
