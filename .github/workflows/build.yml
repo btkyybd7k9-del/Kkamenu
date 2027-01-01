@@ -1,0 +1,25 @@
+name: build-prx
+on: [push, workflow_dispatch]
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+        with: { submodules: recursive }
+      - name: Tools
+        run: sudo apt-get update && sudo apt-get install -y clang lld make g++
+      - name: Host tests
+        run: make test
+      - name: OpenOrbis toolchain
+        run: git clone --depth 1 https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain.git "$HOME/oo"
+      - name: Build prx
+        env:
+          OO_PS4_TOOLCHAIN: ${{ github.workspace }}/../oo
+          GOLDHEN_SDK: ${{ github.workspace }}/third_party/GoldHEN_Plugins_SDK
+        run: |
+          ln -sfn "$HOME/oo" "$GITHUB_WORKSPACE/../oo"
+          make
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gtav_menu_prx
+          path: bin/gtav_menu.prx
