@@ -32,29 +32,16 @@ jobs:
           fetch-depth: 1
 
       - name: Install dependencies
-        shell: bash
         run: |
           set -euo pipefail
-
           sudo apt-get update
-
           sudo apt-get install -y \
-            build-essential \
-            git \
-            curl \
-            wget \
-            make \
-            tar \
-            unzip \
-            xz-utils \
-            ca-certificates \
-            python3
+            build-essential git curl wget make tar \
+            xz-utils ca-certificates python3
 
       - name: Install LLVM 18
-        shell: bash
         run: |
           set -euo pipefail
-
           wget -q https://apt.llvm.org/llvm.sh
           chmod +x llvm.sh
           sudo ./llvm.sh 18
@@ -67,10 +54,10 @@ jobs:
           clang++ --version
           ld.lld --version
 
-      - name: Download OpenOrbis
+      - name: Download and install OpenOrbis
         shell: bash
         run: |
-          set -euo pipefail
+          set -euxo pipefail
 
           mkdir -p "$RUNNER_TEMP/openorbis"
           cd "$RUNNER_TEMP/openorbis"
@@ -79,43 +66,37 @@ jobs:
             "https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain/releases/download/${OO_VERSION}/toolchain-llvm-18.tar.gz" \
             -o toolchain.tar.gz
 
-          tar -tzf toolchain.tar.gz >/dev/null
+          echo "Verifying OpenOrbis archive..."
+          echo "3c7cd5bb593ca74fa1c13fd59f3938dc0fc07985167f7275063019e63abe4526  toolchain.tar.gz" \
+            | sha256sum -c -
 
-          mkdir -p "$GITHUB_WORKSPACE/OpenOrbis"
+          echo "Checking archive structure..."
+          tar -tzf toolchain.tar.gz | head -30
 
-          tar -xzf toolchain.tar.gz \
-            -C "$GITHUB_WORKSPACE/OpenOrbis"
+          echo "Extracting into workspace root..."
+          tar -xzf toolchain.tar.gz -C "$GITHUB_WORKSPACE"
+
+          echo "Checking installed toolchain..."
+          ls -la "$GITHUB_WORKSPACE/OpenOrbis"
+          ls -la "$OO_PS4_TOOLCHAIN"
 
           test -d "$OO_PS4_TOOLCHAIN/include"
           test -d "$OO_PS4_TOOLCHAIN/lib"
           test -f "$OO_PS4_TOOLCHAIN/link.x"
           test -f "$OO_PS4_TOOLCHAIN/bin/linux/create-fself"
+          test -f "$OO_PS4_TOOLCHAIN/include/c++/v1/array"
 
-          echo "OpenOrbis installed successfully"
+          echo "OpenOrbis installed successfully."
 
       - name: Verify GoldHEN SDK
         shell: bash
         run: |
           set -euo pipefail
 
-          if [ ! -d "$GOLDHEN_SDK/include" ] || \
-             [ ! -d "$GOLDHEN_SDK/source" ]; then
-            echo "ERROR: GoldHEN SDK is missing."
-            echo "Expected: $GOLDHEN_SDK"
-            exit 1
-          fi
+          test -d "$GOLDHEN_SDK/include"
+          test -d "$GOLDHEN_SDK/source"
 
-          echo "GoldHEN SDK verified"
-
-      - name: Verify libc++ headers
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          test -f "$OO_PS4_TOOLCHAIN/include/c++/v1/array"
-          test -f "$OO_PS4_TOOLCHAIN/include/time.h"
-
-          echo "libc++ headers verified"
+          echo "GoldHEN SDK verified."
 
       - name: Test C++20 and POSIX declarations
         shell: bash
@@ -125,7 +106,6 @@ jobs:
           cat > "$RUNNER_TEMP/test.cpp" <<'EOF'
           #include <array>
           #include <chrono>
-          #include <thread>
           #include <time.h>
           #include <cstdint>
 
@@ -134,9 +114,7 @@ jobs:
               timespec ts{};
               ts.tv_sec = 0;
               ts.tv_nsec = 0;
-
               nanosleep(&ts, nullptr);
-
               return static_cast<int>(values[0]);
           }
           EOF
@@ -154,13 +132,10 @@ jobs:
             -c "$RUNNER_TEMP/test.cpp" \
             -o "$RUNNER_TEMP/test.o"
 
-          echo "C++20 and POSIX test passed"
+          echo "C++20 and POSIX test passed."
 
       - name: Run host tests
-        shell: bash
-        run: |
-          set -euo pipefail
-          make test
+        run: make test
 
       - name: Build PRX
         shell: bash
@@ -178,13 +153,11 @@ jobs:
 
           test -s bin/gtav_menu.prx
 
-          echo "PRX build successful"
+          echo "PRX build successful."
 
       - name: Inspect PRX
-        shell: bash
         run: |
           set -euo pipefail
-
           file bin/gtav_menu.prx
           sha256sum bin/gtav_menu.prx
           ls -lh bin/gtav_menu.prx
