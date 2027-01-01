@@ -1,13 +1,28 @@
 
-name: build-prx
+name: Build PS4 GTA V PRX
 
 on:
   push:
+  pull_request:
   workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ps4-build-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build:
+    name: Build GoldHEN Plugin
     runs-on: ubuntu-22.04
+    timeout-minutes: 45
+
+    env:
+      OO_VERSION: v0.5.3
+      OO_PS4_TOOLCHAIN: ${{ github.workspace }}/OpenOrbis/PS4Toolchain
+      GOLDHEN_SDK: ${{ github.workspace }}/third_party/GoldHEN_Plugins_SDK
 
     steps:
       - name: Checkout
@@ -15,53 +30,132 @@ jobs:
         with:
           submodules: recursive
 
-      - name: Install build tools
+      - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang lld make g++
+          sudo apt-get install -y \
+            build-essential \
+            make \
+            git \
+            curl \
+            unzip \
+            tar \
+            wget \
+            ca-certificates \
+            python3
 
-      - name: Host tests
-        run: make test
+      - name: Install LLVM 18
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          wget -q https://apt.llvm.org/llvm.sh
+          chmod +x llvm.sh
+          sudo ./llvm.sh 18
+
+          clang-18 --version
+          clang++-18 --version
+          ld.lld-18 --version
+          llvm-ar-18 --version
 
       - name: Download OpenOrbis
+        shell: bash
         run: |
-          mkdir -p "$HOME/oo"
-          curl -fL \
-            https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain/releases/latest/download/toolchain.sh \
-            -o /tmp/toolchain.sh || true
+          set -euo pipefail
 
-          echo "Checking official releases"
-          git clone --depth 1 \
-            https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain.git \
-            /tmp/oo-source
+          mkdir -p "$RUNNER_TEMP/openorbis"
+          cd "$RUNNER_TEMP/openorbis"
 
-      - name: Install OpenOrbis release
+          curl -fL --retry 3 \
+            "https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain/releases/download/${OO_VERSION}/toolchain-llvm-18.2.zip" \
+            -o toolchain.zip
+
+          unzip -q toolchain.zip
+
+          test -f toolchain-llvm-18.tar.gz
+
+          mkdir -p "$GITHUB_WORKSPACE/OpenOrbis"
+
+          tar -xzf toolchain-llvm-18.tar.gz \
+            -C "$GITHUB_WORKSPACE/OpenOrbis"
+
+          test -d "$OO_PS4_TOOLCHAIN"
+
+      - name: Download GoldHEN SDK
+        shell: bash
         run: |
-          echo "IMPORTANT: Install the official OpenOrbis release package here."
-          echo "The source checkout is not a complete toolchain."
-          echo "See https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain/releases"
+          set -euo pipefail
 
-      - name: Configure environment
-        run: |
-          echo "OO_PS4_TOOLCHAIN=$HOME/oo" >> "$GITHUB_ENV"
-          echo "GOLDHEN_SDK=$GITHUB_WORKSPACE/third_party/GoldHEN_Plugins_SDK" >> "$GITHUB_ENV"
+          if [ ! -f "$GOLDHEN_SDK/Makefile" ]; then
+            mkdir -p "$(dirname "$GOLDHEN_SDK")"
+            rm -rf "$GOLDHEN_SDK"
+
+            git clone --depth 1 \
+              https://github.com/GoldHEN/GoldHEN_Plugins_SDK.git \
+              "$GOLDHEN_SDK"
+          fi
+
+          test -f "$GOLDHEN_SDK/Makefile"
+          test -d "$GOLDHEN_SDK/include"
+          test -d "$GOLDHEN_SDK/source"
 
       - name: Verify toolchain
+        shell: bash
         run: |
-          test -d "$OO_PS4_TOOLCHAIN/include"
-          test -f "$OO_PS4_TOOLCHAIN/include/c++/v1/array"
-          test -f "$OO_PS4_TOOLCHAIN/lib/libc++.a"
-          test -f "$GOLDHEN_SDK/include/stdio.h" || true
+          set -euo pipefail
 
-          echo "Toolchain headers verified"
+          test -f "$OO_PS4_TOOLCHAIN/link.x"
+          test -f "$OO_PS4_TOOLCHAIN/bin/linux/create-fself"
+          test -f "$OO_PS4_TOOLCHAIN/include/c++/v1/array"
+          test -d "$OO_PS4_TOOLCHAIN/lib"
+
+          echo "OpenOrbis verified"
+          echo "GoldHEN SDK verified"
+
+      - name: Run host tests
+        run: make test
 
       - name: Build PRX
+        shell: bash
         run: |
-          make clean
-          make
+          set -euo pipefail
 
-      - name: Upload artifact
+          make clean
+
+          make -j2 all \
+            OO_PS4_TOOLCHAIN="$OO_PS4_TOOLCHAIN" \
+            GOLDHEN_SDK="$GOLDHEN_SDK" \
+            CC=clang-18 \
+            CXX=clang++-18 \
+            LD=ld.lld-18 \
+            AR=llvm-ar-18
+
+          test -s bin/gtav_menu.prx
+
+      - name: Verify PRX
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          file bin/gtav_menu.prx
+          sha256sum bin/gtav_menu.prx
+          ls -lh bin/gtav_menu.prx
+
+      - name: Upload PRX
         uses: actions/upload-artifact@v4
         with:
           name: gtav_menu_prx
           path: bin/gtav_menu.prx
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ps4-build-diagnostics
+          path: |
+            build/
+            bin/
+          if-no-files-found: ignore
+          retention-days: 7
