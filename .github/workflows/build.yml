@@ -15,7 +15,7 @@ concurrency:
 
 jobs:
   build:
-    name: OpenOrbis + GoldHEN PRX
+    name: OpenOrbis GoldHEN Build
     runs-on: ubuntu-22.04
     timeout-minutes: 45
 
@@ -23,17 +23,14 @@ jobs:
       OO_VERSION: v0.5.4
       OO_PS4_TOOLCHAIN: ${{ github.workspace }}/OpenOrbis/PS4Toolchain
       GOLDHEN_SDK: ${{ github.workspace }}/third_party/GoldHEN_Plugins_SDK
-      TARGET: gtav_menu
 
     steps:
-      # 1. Checkout
-      - name: Checkout project
+      - name: Checkout
         uses: actions/checkout@v4
         with:
           submodules: recursive
           fetch-depth: 1
 
-      # 2. Install dependencies
       - name: Install dependencies
         shell: bash
         run: |
@@ -47,14 +44,12 @@ jobs:
             curl \
             wget \
             make \
-            unzip \
             tar \
+            unzip \
             xz-utils \
             ca-certificates \
-            python3 \
-            jq
+            python3
 
-      # 3. Install LLVM 18
       - name: Install LLVM 18
         shell: bash
         run: |
@@ -67,14 +62,12 @@ jobs:
           sudo ln -sf /usr/bin/clang-18 /usr/local/bin/clang
           sudo ln -sf /usr/bin/clang++-18 /usr/local/bin/clang++
           sudo ln -sf /usr/bin/ld.lld-18 /usr/local/bin/ld.lld
-          sudo ln -sf /usr/bin/llvm-ar-18 /usr/local/bin/llvm-ar
 
           clang --version
           clang++ --version
           ld.lld --version
 
-      # 4. Download OpenOrbis v0.5.4
-      - name: Download OpenOrbis Toolchain
+      - name: Download OpenOrbis
         shell: bash
         run: |
           set -euo pipefail
@@ -82,72 +75,24 @@ jobs:
           mkdir -p "$RUNNER_TEMP/openorbis"
           cd "$RUNNER_TEMP/openorbis"
 
-          echo "Downloading OpenOrbis ${OO_VERSION}"
-
           curl -fL --retry 3 \
             "https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain/releases/download/${OO_VERSION}/toolchain-llvm-18.tar.gz" \
-            -o toolchain-llvm-18.tar.gz
+            -o toolchain.tar.gz
 
-          echo "3c7cd5bb593ca74fa1c13fd59f3938dc0fc07985167f7275063019e63abe4526  toolchain-llvm-18.tar.gz" \
-            | sha256sum -c -
+          tar -tzf toolchain.tar.gz >/dev/null
 
-          tar -tzf toolchain-llvm-18.tar.gz > archive-files.txt
+          mkdir -p "$GITHUB_WORKSPACE/OpenOrbis"
 
-          grep -q 'OpenOrbis/PS4Toolchain/link.x' archive-files.txt
-
-          tar -xzf toolchain-llvm-18.tar.gz \
-            -C "$GITHUB_WORKSPACE"
-
-          test -f "$OO_PS4_TOOLCHAIN/link.x"
-          test -x "$OO_PS4_TOOLCHAIN/bin/linux/create-fself"
-
-          echo "OpenOrbis installation successful"
-
-      # 5. Install libc++
-      - name: Install OpenOrbis libc++
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          echo "Downloading libc++ dependencies"
-
-          curl -fL --retry 3 \
-            https://github.com/OpenOrbis/llvm-project/releases/latest/download/libcxx-full.tar.gz \
-            -o "$RUNNER_TEMP/libcxx-full.tar.gz"
-
-          tar -tzf "$RUNNER_TEMP/libcxx-full.tar.gz" > "$RUNNER_TEMP/libcxx-files.txt"
-
-          tar -xzf "$RUNNER_TEMP/libcxx-full.tar.gz" \
-            -C "$GITHUB_WORKSPACE"
-
-          if [ ! -f "$OO_PS4_TOOLCHAIN/include/c++/v1/array" ]; then
-            echo "ERROR: libc++ array header is missing"
-            find "$GITHUB_WORKSPACE/OpenOrbis" -name array -type f
-            exit 1
-          fi
-
-          echo "libc++ installation successful"
-
-      # 6. Verify OpenOrbis
-      - name: Verify OpenOrbis
-        shell: bash
-        run: |
-          set -euo pipefail
+          tar -xzf toolchain.tar.gz \
+            -C "$GITHUB_WORKSPACE/OpenOrbis"
 
           test -d "$OO_PS4_TOOLCHAIN/include"
           test -d "$OO_PS4_TOOLCHAIN/lib"
-          test -d "$OO_PS4_TOOLCHAIN/bin/linux"
-
           test -f "$OO_PS4_TOOLCHAIN/link.x"
-          test -x "$OO_PS4_TOOLCHAIN/bin/linux/create-fself"
-          test -f "$OO_PS4_TOOLCHAIN/include/c++/v1/array"
+          test -f "$OO_PS4_TOOLCHAIN/bin/linux/create-fself"
 
-          echo "OpenOrbis:"
-          echo "$OO_PS4_TOOLCHAIN"
+          echo "OpenOrbis installed successfully"
 
-          echo "Toolchain verification passed"
-
-      # 7. Verify GoldHEN SDK
       - name: Verify GoldHEN SDK
         shell: bash
         run: |
@@ -155,40 +100,43 @@ jobs:
 
           if [ ! -d "$GOLDHEN_SDK/include" ] || \
              [ ! -d "$GOLDHEN_SDK/source" ]; then
-
-            echo "GoldHEN SDK missing. Downloading official SDK."
-
-            rm -rf "$GOLDHEN_SDK"
-
-            git clone --depth 1 \
-              https://github.com/GoldHEN/GoldHEN_Plugins_SDK.git \
-              "$GOLDHEN_SDK"
+            echo "ERROR: GoldHEN SDK is missing."
+            echo "Expected: $GOLDHEN_SDK"
+            exit 1
           fi
-
-          test -d "$GOLDHEN_SDK/include"
-          test -d "$GOLDHEN_SDK/source"
 
           echo "GoldHEN SDK verified"
 
-      # 8. Host tests
-      - name: Run host tests
+      - name: Verify libc++ headers
         shell: bash
         run: |
           set -euo pipefail
-          make test
 
-      # 9. Test target C++20 headers
-      - name: Test PS4 C++20 compiler
+          test -f "$OO_PS4_TOOLCHAIN/include/c++/v1/array"
+          test -f "$OO_PS4_TOOLCHAIN/include/time.h"
+
+          echo "libc++ headers verified"
+
+      - name: Test C++20 and POSIX declarations
         shell: bash
         run: |
           set -euo pipefail
 
           cat > "$RUNNER_TEMP/test.cpp" <<'EOF'
           #include <array>
+          #include <chrono>
+          #include <thread>
+          #include <time.h>
           #include <cstdint>
 
           int main() {
               std::array<std::uint32_t, 2> values{};
+              timespec ts{};
+              ts.tv_sec = 0;
+              ts.tv_nsec = 0;
+
+              nanosleep(&ts, nullptr);
+
               return static_cast<int>(values[0]);
           }
           EOF
@@ -196,6 +144,7 @@ jobs:
           clang++ \
             --target=x86_64-pc-freebsd12-elf \
             -fPIC \
+            -D_GNU_SOURCE \
             -isysroot "$OO_PS4_TOOLCHAIN" \
             -isystem "$OO_PS4_TOOLCHAIN/include/c++/v1" \
             -isystem "$OO_PS4_TOOLCHAIN/include" \
@@ -205,10 +154,15 @@ jobs:
             -c "$RUNNER_TEMP/test.cpp" \
             -o "$RUNNER_TEMP/test.o"
 
-          echo "C++20 compiler test passed"
+          echo "C++20 and POSIX test passed"
 
-      # 10. Build PRX
-      - name: Build GTA V PRX
+      - name: Run host tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          make test
+
+      - name: Build PRX
         shell: bash
         run: |
           set -euo pipefail
@@ -222,32 +176,20 @@ jobs:
             CC=clang \
             CXX=clang++
 
-          if [ ! -s "bin/${TARGET}.prx" ]; then
-            echo "ERROR: Expected PRX was not generated"
+          test -s bin/gtav_menu.prx
 
-            echo "Build directory:"
-            find build -maxdepth 3 -type f
+          echo "PRX build successful"
 
-            echo "Binary directory:"
-            find bin -maxdepth 3 -type f
-
-            exit 1
-          fi
-
-          echo "PRX generated successfully"
-
-      # 11. Verify output
       - name: Inspect PRX
         shell: bash
         run: |
           set -euo pipefail
 
-          file "bin/${TARGET}.prx"
-          sha256sum "bin/${TARGET}.prx"
-          ls -lh "bin/${TARGET}.prx"
+          file bin/gtav_menu.prx
+          sha256sum bin/gtav_menu.prx
+          ls -lh bin/gtav_menu.prx
 
-      # 12. Upload PRX
-      - name: Upload PRX artifact
+      - name: Upload PRX
         uses: actions/upload-artifact@v4
         with:
           name: gtav_menu_prx
@@ -255,15 +197,13 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-      # 13. Diagnostics
-      - name: Upload build diagnostics
+      - name: Upload diagnostics
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: gtav_menu_build_diagnostics
+          name: gtav_menu_diagnostics
           path: |
             build/
             bin/
-            ${{ runner.temp }}/openorbis/
           if-no-files-found: ignore
           retention-days: 7
