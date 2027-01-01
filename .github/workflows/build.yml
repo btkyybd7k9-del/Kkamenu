@@ -32,6 +32,7 @@ jobs:
           fetch-depth: 1
 
       - name: Install dependencies
+        shell: bash
         run: |
           set -euo pipefail
           sudo apt-get update
@@ -40,6 +41,7 @@ jobs:
             xz-utils ca-certificates python3
 
       - name: Install LLVM 18
+        shell: bash
         run: |
           set -euo pipefail
           wget -q https://apt.llvm.org/llvm.sh
@@ -71,9 +73,10 @@ jobs:
             | sha256sum -c -
 
           echo "Checking archive structure..."
-          tar -tzf toolchain.tar.gz | head -30
+          tar -tzf toolchain.tar.gz > archive-list.txt
+          sed -n '1,30p' archive-list.txt
 
-          echo "Extracting into workspace root..."
+          echo "Extracting OpenOrbis..."
           tar -xzf toolchain.tar.gz -C "$GITHUB_WORKSPACE"
 
           echo "Checking installed toolchain..."
@@ -135,7 +138,10 @@ jobs:
           echo "C++20 and POSIX test passed."
 
       - name: Run host tests
-        run: make test
+        shell: bash
+        run: |
+          set -euo pipefail
+          make test
 
       - name: Build PRX
         shell: bash
@@ -156,6 +162,7 @@ jobs:
           echo "PRX build successful."
 
       - name: Inspect PRX
+        shell: bash
         run: |
           set -euo pipefail
           file bin/gtav_menu.prx
