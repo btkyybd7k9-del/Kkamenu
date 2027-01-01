@@ -1,5 +1,5 @@
 
-name: Build PS4 GTA V PRX
+name: Build GTA V PS4 PRX
 
 on:
   push:
@@ -15,35 +15,43 @@ concurrency:
 
 jobs:
   build:
-    name: Build GoldHEN Plugin
+    name: Build GoldHEN PRX
     runs-on: ubuntu-22.04
     timeout-minutes: 45
 
     env:
-      OO_VERSION: v0.5.3
       OO_PS4_TOOLCHAIN: ${{ github.workspace }}/OpenOrbis/PS4Toolchain
       GOLDHEN_SDK: ${{ github.workspace }}/third_party/GoldHEN_Plugins_SDK
 
     steps:
+      # 1. Checkout project
       - name: Checkout
         uses: actions/checkout@v4
         with:
           submodules: recursive
+          fetch-depth: 1
 
+      # 2. Install dependencies
       - name: Install dependencies
+        shell: bash
         run: |
+          set -euo pipefail
+
           sudo apt-get update
+
           sudo apt-get install -y \
             build-essential \
-            make \
             git \
             curl \
+            jq \
+            wget \
             unzip \
             tar \
-            wget \
+            xz-utils \
             ca-certificates \
             python3
 
+      # 3. Install LLVM 18
       - name: Install LLVM 18
         shell: bash
         run: |
@@ -53,11 +61,16 @@ jobs:
           chmod +x llvm.sh
           sudo ./llvm.sh 18
 
-          clang-18 --version
-          clang++-18 --version
-          ld.lld-18 --version
-          llvm-ar-18 --version
+          sudo ln -sf /usr/bin/clang-18 /usr/local/bin/clang
+          sudo ln -sf /usr/bin/clang++-18 /usr/local/bin/clang++
+          sudo ln -sf /usr/bin/ld.lld-18 /usr/local/bin/ld.lld
+          sudo ln -sf /usr/bin/llvm-ar-18 /usr/local/bin/llvm-ar
 
+          clang --version
+          clang++ --version
+          ld.lld --version
+
+      # 4. Download latest OpenOrbis release
       - name: Download OpenOrbis
         shell: bash
         run: |
@@ -66,73 +79,197 @@ jobs:
           mkdir -p "$RUNNER_TEMP/openorbis"
           cd "$RUNNER_TEMP/openorbis"
 
-          curl -fL --retry 3 \
-            "https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain/releases/download/${OO_VERSION}/toolchain-llvm-18.2.zip" \
-            -o toolchain.zip
+          echo "Getting latest OpenOrbis release..."
 
-          unzip -q toolchain.zip
+          curl -fLsS --retry 3 \
+            https://api.github.com/repos/OpenOrbis/OpenOrbis-PS4-Toolchain/releases/latest \
+            -o release.json
 
-          test -f toolchain-llvm-18.tar.gz
+          TAG=$(jq -r '.tag_name' release.json)
+
+          echo "OpenOrbis release: $TAG"
+
+          URL=$(jq -r '
+            [.assets[]
+             | select(.name | test("^toolchain.*\\.zip$"; "i"))
+             | .browser_download_url][0] // empty
+          ' release.json)
+
+          if [ -z "$URL" ]; then
+            echo "ERROR: No toolchain ZIP found in release."
+            jq -r '.assets[].name' release.json
+            exit 1
+          fi
+
+          echo "Downloading: $URL"
+
+          curl -fL --retry 3 "$URL" -o toolchain.zip
+
+          unzip -t toolchain.zip
+
+          mkdir -p extracted
+          unzip -q toolchain.zip -d extracted
+
+          ARCHIVE=$(find extracted -type f \
+            -name 'toolchain-llvm-*.tar.gz' -print -quit)
+
+          if [ -z "$ARCHIVE" ]; then
+            echo "ERROR: Toolchain tarball not found."
+            find extracted -maxdepth 4 -type f
+            exit 1
+          fi
 
           mkdir -p "$GITHUB_WORKSPACE/OpenOrbis"
 
-          tar -xzf toolchain-llvm-18.tar.gz \
+          tar -xzf "$ARCHIVE" \
             -C "$GITHUB_WORKSPACE/OpenOrbis"
 
-          test -d "$OO_PS4_TOOLCHAIN"
+          TOOL=$(find "$GITHUB_WORKSPACE/OpenOrbis" \
+            -type f -path '*/bin/linux/create-fself' -print -quit)
 
-      - name: Download GoldHEN SDK
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          if [ ! -f "$GOLDHEN_SDK/Makefile" ]; then
-            mkdir -p "$(dirname "$GOLDHEN_SDK")"
-            rm -rf "$GOLDHEN_SDK"
-
-            git clone --depth 1 \
-              https://github.com/GoldHEN/GoldHEN_Plugins_SDK.git \
-              "$GOLDHEN_SDK"
+          if [ -z "$TOOL" ]; then
+            echo "ERROR: create-fself missing."
+            find "$GITHUB_WORKSPACE/OpenOrbis" -maxdepth 5 -type f
+            exit 1
           fi
 
-          test -f "$GOLDHEN_SDK/Makefile"
-          test -d "$GOLDHEN_SDK/include"
-          test -d "$GOLDHEN_SDK/source"
+          TOOLCHAIN=$(cd "$(dirname "$TOOL")/../.." && pwd)
 
-      - name: Verify toolchain
+          echo "OO_PS4_TOOLCHAIN=$TOOLCHAIN" >> "$GITHUB_ENV"
+
+          echo "OpenOrbis installed: $TOOLCHAIN"
+
+      # 5. Install libc++ headers and libraries
+      - name: Install OpenOrbis libc++
         shell: bash
         run: |
           set -euo pipefail
 
-          test -f "$OO_PS4_TOOLCHAIN/link.x"
-          test -f "$OO_PS4_TOOLCHAIN/bin/linux/create-fself"
-          test -f "$OO_PS4_TOOLCHAIN/include/c++/v1/array"
+          mkdir -p "$OO_PS4_TOOLCHAIN"
+
+          curl -fL --retry 3 \
+            https://github.com/OpenOrbis/llvm-project/releases/latest/download/libcxx-full.tar.gz \
+            -o "$RUNNER_TEMP/libcxx-full.tar.gz"
+
+          tar -tzf "$RUNNER_TEMP/libcxx-full.tar.gz" >/dev/null
+
+          tar -xzf "$RUNNER_TEMP/libcxx-full.tar.gz" \
+            -C "$OO_PS4_TOOLCHAIN"
+
+          echo "Checking C++ standard library..."
+
+          find "$OO_PS4_TOOLCHAIN" \
+            -type f -name array -print
+
+          HEADER=$(find "$OO_PS4_TOOLCHAIN" \
+            -type f -path '*/include/c++/v1/array' -print -quit)
+
+          if [ -z "$HEADER" ]; then
+            echo "ERROR: C++ array header missing."
+            exit 1
+          fi
+
+          echo "libc++ installed."
+
+      # 6. Verify OpenOrbis
+      - name: Verify OpenOrbis
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          test -d "$OO_PS4_TOOLCHAIN/include"
           test -d "$OO_PS4_TOOLCHAIN/lib"
+          test -d "$OO_PS4_TOOLCHAIN/bin/linux"
+          test -f "$OO_PS4_TOOLCHAIN/bin/linux/create-fself"
 
-          echo "OpenOrbis verified"
-          echo "GoldHEN SDK verified"
+          echo "Toolchain:"
+          ls -la "$OO_PS4_TOOLCHAIN"
 
+          echo "Libraries:"
+          find "$OO_PS4_TOOLCHAIN/lib" -maxdepth 2 -type f
+
+      # 7. Verify GoldHEN SDK
+      - name: Verify GoldHEN SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          if [ ! -d "$GOLDHEN_SDK/include" ]; then
+            echo "ERROR: GoldHEN SDK include directory missing."
+            exit 1
+          fi
+
+          if [ ! -d "$GOLDHEN_SDK/source" ]; then
+            echo "ERROR: GoldHEN SDK source directory missing."
+            exit 1
+          fi
+
+          echo "GoldHEN SDK verified."
+          find "$GOLDHEN_SDK" -maxdepth 2 -type f | head -60
+
+      # 8. Test C++20
+      - name: Test PS4 C++ compiler
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          cat > "$RUNNER_TEMP/test.cpp" <<'EOF'
+          #include <array>
+          #include <cstdint>
+
+          int main() {
+              std::array<std::uint32_t, 2> values{};
+              return static_cast<int>(values[0]);
+          }
+          EOF
+
+          clang++ \
+            --target=x86_64-pc-freebsd12-elf \
+            -fPIC \
+            -isysroot "$OO_PS4_TOOLCHAIN" \
+            -isystem "$OO_PS4_TOOLCHAIN/include/c++/v1" \
+            -isystem "$OO_PS4_TOOLCHAIN/include" \
+            -std=c++20 \
+            -fno-exceptions \
+            -fno-rtti \
+            -c "$RUNNER_TEMP/test.cpp" \
+            -o "$RUNNER_TEMP/test.o"
+
+          echo "C++20 header test passed."
+
+      # 9. Host tests
       - name: Run host tests
-        run: make test
+        shell: bash
+        run: |
+          set -euo pipefail
+          make test
 
+      # 10. Build PRX
       - name: Build PRX
         shell: bash
         run: |
           set -euo pipefail
 
-          make clean
+          rm -rf build bin
+          mkdir -p build bin
 
           make -j2 all \
             OO_PS4_TOOLCHAIN="$OO_PS4_TOOLCHAIN" \
             GOLDHEN_SDK="$GOLDHEN_SDK" \
-            CC=clang-18 \
-            CXX=clang++-18 \
-            LD=ld.lld-18 \
-            AR=llvm-ar-18
+            CC=clang \
+            CXX=clang++ \
+            LD=ld.lld \
+            AR=llvm-ar
 
-          test -s bin/gtav_menu.prx
+          if [ ! -s bin/gtav_menu.prx ]; then
+            echo "ERROR: PRX output missing."
+            exit 1
+          fi
 
-      - name: Verify PRX
+          echo "PRX build successful."
+
+      # 11. Inspect output
+      - name: Inspect PRX
         shell: bash
         run: |
           set -euo pipefail
@@ -141,7 +278,8 @@ jobs:
           sha256sum bin/gtav_menu.prx
           ls -lh bin/gtav_menu.prx
 
-      - name: Upload PRX
+      # 12. Upload PRX
+      - name: Upload PRX artifact
         uses: actions/upload-artifact@v4
         with:
           name: gtav_menu_prx
@@ -149,6 +287,7 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+      # 13. Upload diagnostics on failure
       - name: Upload diagnostics
         if: failure()
         uses: actions/upload-artifact@v4
