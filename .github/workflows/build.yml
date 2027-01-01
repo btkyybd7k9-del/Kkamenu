@@ -29,36 +29,22 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y \
-            clang \
-            lld \
-            llvm \
-            make \
-            git \
-            curl
+          sudo apt-get install -y clang lld llvm make git curl
 
-      - name: Configure llvm-ar
+      - name: Configure LLVM
         run: |
           LLVM_AR="$(command -v llvm-ar || true)"
 
           if [ -z "$LLVM_AR" ]; then
-            LLVM_AR="$(find /usr/lib/llvm-* \
-              -type f -name llvm-ar -perm -111 \
-              2>/dev/null | sort -V | tail -n 1)"
+            LLVM_AR="$(find /usr/lib/llvm-* -type f -name llvm-ar -perm -111 2>/dev/null | sort -V | tail -n 1)"
           fi
 
           test -n "$LLVM_AR"
-          test -x "$LLVM_AR"
-
           mkdir -p "$RUNNER_TEMP/llvm-bin"
           ln -sf "$LLVM_AR" "$RUNNER_TEMP/llvm-bin/llvm-ar"
-
           echo "$RUNNER_TEMP/llvm-bin" >> "$GITHUB_PATH"
-          export PATH="$RUNNER_TEMP/llvm-bin:$PATH"
 
-          llvm-ar --version
-
-      - name: Install OpenOrbis Toolchain
+      - name: Install OpenOrbis
         run: |
           cd "$GITHUB_WORKSPACE"
 
@@ -68,13 +54,11 @@ jobs:
           echo "3c7cd5bb593ca74fa1c13fd59f3938dc0fc07985167f7275063019e63abe4526  toolchain.tar.gz" | sha256sum -c -
 
           tar -xzf toolchain.tar.gz
-
           test -d "$OO_PS4_TOOLCHAIN/include"
 
       - name: Download GoldHEN SDK
         run: |
           mkdir -p third_party
-
           git clone --depth 1 \
             https://github.com/GoldHEN/GoldHEN_Plugins_SDK.git \
             "$GOLDHEN_SDK"
@@ -94,6 +78,25 @@ jobs:
 
           test -f "$GOLDHEN_SDK/build/crtprx.o"
           test -f "$GOLDHEN_SDK/libGoldHEN_Hook.a"
+
+      - name: Generate GoldHEN build information
+        run: |
+          cd "$GOLDHEN_PLUGINS"
+
+          git rev-parse HEAD
+          git branch --show-current
+          git rev-list HEAD --count
+
+          {
+            echo '#pragma once'
+            echo '#define GIT_COMMIT "'"$(git rev-parse HEAD)"'"'
+            echo '#define GIT_VER "main"'
+            echo '#define GIT_NUM '"$(git rev-list HEAD --count)"
+            echo '#define BUILD_DATE "'"$(date '+%b %d %Y @ %T')'"'
+          } > common/git_ver.h
+
+          test -f common/git_ver.h
+          cat common/git_ver.h
 
       - name: Build GTA V PRX
         run: |
