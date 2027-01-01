@@ -29,7 +29,34 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang lld make git curl
+          sudo apt-get install -y \
+            clang \
+            lld \
+            llvm \
+            make \
+            git \
+            curl
+
+      - name: Configure llvm-ar
+        run: |
+          LLVM_AR="$(command -v llvm-ar || true)"
+
+          if [ -z "$LLVM_AR" ]; then
+            LLVM_AR="$(find /usr/lib/llvm-* \
+              -type f -name llvm-ar -perm -111 \
+              2>/dev/null | sort -V | tail -n 1)"
+          fi
+
+          test -n "$LLVM_AR"
+          test -x "$LLVM_AR"
+
+          mkdir -p "$RUNNER_TEMP/llvm-bin"
+          ln -sf "$LLVM_AR" "$RUNNER_TEMP/llvm-bin/llvm-ar"
+
+          echo "$RUNNER_TEMP/llvm-bin" >> "$GITHUB_PATH"
+          export PATH="$RUNNER_TEMP/llvm-bin:$PATH"
+
+          llvm-ar --version
 
       - name: Install OpenOrbis Toolchain
         run: |
