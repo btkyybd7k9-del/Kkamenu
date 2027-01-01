@@ -68,20 +68,14 @@ jobs:
             "https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain/releases/download/${OO_VERSION}/toolchain-llvm-18.tar.gz" \
             -o toolchain.tar.gz
 
-          echo "Verifying OpenOrbis archive..."
+          echo "Verifying archive..."
           echo "3c7cd5bb593ca74fa1c13fd59f3938dc0fc07985167f7275063019e63abe4526  toolchain.tar.gz" \
             | sha256sum -c -
 
-          echo "Checking archive structure..."
           tar -tzf toolchain.tar.gz > archive-list.txt
           sed -n '1,30p' archive-list.txt
 
-          echo "Extracting OpenOrbis..."
           tar -xzf toolchain.tar.gz -C "$GITHUB_WORKSPACE"
-
-          echo "Checking installed toolchain..."
-          ls -la "$GITHUB_WORKSPACE/OpenOrbis"
-          ls -la "$OO_PS4_TOOLCHAIN"
 
           test -d "$OO_PS4_TOOLCHAIN/include"
           test -d "$OO_PS4_TOOLCHAIN/lib"
@@ -91,15 +85,35 @@ jobs:
 
           echo "OpenOrbis installed successfully."
 
-      - name: Verify GoldHEN SDK
+      - name: Install GoldHEN SDK
         shell: bash
         run: |
-          set -euo pipefail
+          set -euxo pipefail
+
+          mkdir -p "$(dirname "$GOLDHEN_SDK")"
+
+          if [ ! -d "$GOLDHEN_SDK/include" ] || \
+             [ ! -d "$GOLDHEN_SDK/source" ]; then
+
+            echo "GoldHEN SDK missing or incomplete."
+            echo "Installing official SDK..."
+
+            rm -rf "$GOLDHEN_SDK"
+
+            git clone --depth 1 \
+              https://github.com/GoldHEN/GoldHEN_Plugins_SDK.git \
+              "$GOLDHEN_SDK"
+          fi
+
+          echo "Checking GoldHEN SDK contents..."
+          ls -la "$GOLDHEN_SDK"
+          ls -la "$GOLDHEN_SDK/include"
+          ls -la "$GOLDHEN_SDK/source"
 
           test -d "$GOLDHEN_SDK/include"
           test -d "$GOLDHEN_SDK/source"
 
-          echo "GoldHEN SDK verified."
+          echo "GoldHEN SDK installed successfully."
 
       - name: Test C++20 and POSIX declarations
         shell: bash
