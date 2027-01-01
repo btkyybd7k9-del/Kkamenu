@@ -4,72 +4,134 @@ TARGET := gtav_menu
 OO  := $(OO_PS4_TOOLCHAIN)
 SDK := $(GOLDHEN_SDK)
 
-CXX := clang++
-CC  := clang++
+CC  := clang-18
+CXX := clang++-18
+LD  := ld.lld-18
+AR  := llvm-ar-18
 
-CXXSTD := -std=c++20
+BUILD := build
+BIN   := bin
 
-CPPFLAGS := \
+ELF  := $(BUILD)/$(TARGET).elf
+OELF := $(BUILD)/$(TARGET).oelf
+PRX  := $(BIN)/$(TARGET).prx
+
+SDK_LIB := $(SDK)/libGoldHEN_Hook.a
+SDK_CRT := $(SDK)/build/crtprx.o
+
+CPP_SOURCES := $(wildcard src/*.cpp)
+C_SOURCES   := $(wildcard src/*.c)
+
+CPP_OBJECTS := $(patsubst src/%.cpp,$(BUILD)/%.o,$(CPP_SOURCES))
+C_OBJECTS   := $(patsubst src/%.c,$(BUILD)/%.o,$(C_SOURCES))
+
+OBJS := $(CPP_OBJECTS) $(C_OBJECTS)
+
+COMMON_FLAGS := \
     --target=x86_64-pc-freebsd12-elf \
-    --sysroot=$(OO) \
+    -fPIC \
+    -funwind-tables \
+    -isysroot $(OO) \
     -isystem $(OO)/include \
-    -isystem $(OO)/include/c++/v1 \
     -I$(SDK)/include \
     -Isrc
 
-COMMON := -fPIC -funwind-tables
+CXXFLAGS := $(COMMON_FLAGS) \
+    -isystem $(OO)/include/c++/v1 \
+    -std=c++20 \
+    -fno-exceptions \
+    -fno-rtti \
+    -Wall \
+    -Wextra \
+    -O2
 
-CXXFLAGS := $(COMMON) $(CXXSTD) \
-    -fno-exceptions -fno-rtti \
-    -Wall -Wextra
+CFLAGS := $(COMMON_FLAGS) \
+    -std=c11 \
+    -Wall \
+    -Wextra \
+    -O2
 
-CFLAGS := $(COMMON) -std=c11 -Wall -Wextra
+LDFLAGS := \
+    -m elf_x86_64 \
+    -pie \
+    --script $(OO)/link.x \
+    -e _init \
+    --eh-frame-hdr \
+    -L$(OO)/lib \
+    -L$(SDK)
 
-LDFLAGS := -m elf_x86_64 -pie --shared --eh-frame-hdr \
-    -L$(OO)/lib
+LIBS := \
+    -lGoldHEN_Hook \
+    -lSceLibcInternal \
+    -lkernel \
+    -lSceSysmodule
 
-LIBS := -lc -lc++ -lkernel
+.PHONY: all check sdk test clean
 
-SDK_OBJS := $(patsubst $(SDK)/source/%.c,build/sdk_%.o,$(wildcard $(SDK)/source/*.c))
+.DEFAULT_GOAL := all
 
-OBJS := \
-    build/Runtime.o \
-    build/Platform.o \
-    $(SDK_OBJS)
-
-.PHONY: all clean test check
-
-all: check bin/$(TARGET).prx
+all: check $(PRX)
 
 check:
-	@test -n "$(OO)" || (echo "ERROR: OO_PS4_TOOLCHAIN is missing"; exit 1)
-	@test -n "$(SDK)" || (echo "ERROR: GOLDHEN_SDK is missing"; exit 1)
-	@test -d "$(OO)/include" || (echo "ERROR: OpenOrbis include directory missing"; exit 1)
-	@test -d "$(SDK)/include" || (echo "ERROR: GoldHEN SDK include directory missing"; exit 1)
+	@test -n "$(OO)" || (echo "ERROR: OO_PS4_TOOLCHAIN missing"; exit 1)
+	@test -n "$(SDK)" || (echo "ERROR: GOLDHEN_SDK missing"; exit 1)
+	@test -f "$(OO)/link.x" || (echo "ERROR: link.x missing"; exit 1)
+	@test -f "$(OO)/bin/linux/create-fself" || (echo "ERROR: create-fself missing"; exit 1)
+	@test -f "$(OO)/include/c++/v1/array" || (echo "ERROR: libc++ array header missing"; exit 1)
+	@test -f "$(SDK)/Makefile" || (echo "ERROR: GoldHEN SDK Makefile missing"; exit 1)
+	@test -f "$(SDK)/include/GoldHEN.h" || (echo "ERROR: GoldHEN.h missing"; exit 1)
+	@test -n "$(OBJS)" || (echo "ERROR: No source files in src/"; exit 1)
 
-build:
-	mkdir -p build
+$(BUILD):
+	mkdir -p $(BUILD)
 
-build/%.o: src/%.cpp | build
-	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -c $< -o $@
+$(BIN):
+	mkdir -p $(BIN)
 
-build/sdk_%.o: $(SDK)/source/%.c | build
-	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
+sdk: check
+	$(MAKE) -C $(SDK) \
+	    OO_PS4_TOOLCHAIN="$(OO)" \
+	    CC="$(CC)" \
+	    CCX="$(CXX)" \
+	    LD="$(LD)" \
+	    AR="$(AR)"
 
-bin:
-	mkdir -p bin
+	@test -f "$(SDK_LIB)" || (echo "ERROR: GoldHEN static library missing"; exit 1)
+	@test -f "$(SDK_CRT)" || (echo "ERROR: GoldHEN CRT missing"; exit 1)
 
-bin/$(TARGET).prx: $(OBJS) | bin
-	ld.lld $(LDFLAGS) $(OBJS) $(LIBS) -o build/$(TARGET).elf
+$(BUILD)/%.o: src/%.cpp | $(BUILD)
+	$(CXX) $(CXXFLAGS) -c $< -o $@
+
+$(BUILD)/%.o: src/%.c | $(BUILD)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(ELF): $(OBJS) sdk
+	$(LD) $(LDFLAGS) \
+	    $(SDK_CRT) \
+	    $(OBJS) \
+	    -o $(ELF) \
+	    $(LIBS)
+
+$(PRX): $(ELF) | $(BIN)
 	$(OO)/bin/linux/create-fself \
-	    -in=build/$(TARGET).elf \
-	    -out=$@ \
-	    --lib=$(TARGET) \
+	    -in=$(ELF) \
+	    -out=$(OELF) \
+	    --lib=$(abspath $(PRX)) \
 	    --paid 0x3800000000000011
 
-test: | build
-	g++ -std=c++20 -Wall -Wextra -Isrc tests/model_test.cpp -o build/model_test
-	./build/model_test
+	@test -s "$(PRX)" || (echo "ERROR: PRX was not generated"; exit 1)
+
+test: | $(BUILD)
+	@if [ -f tests/model_test.cpp ]; then \
+	    g++ -std=c++20 -Wall -Wextra -Isrc \
+	        tests/model_test.cpp -o $(BUILD)/model_test && \
+	    $(BUILD)/model_test; \
+	else \
+	    echo "No host model tests found; skipping."; \
+	fi
 
 clean:
-	rm -rf build bin
+	rm -rf $(BUILD) $(BIN)
+	@if [ -f "$(SDK)/Makefile" ]; then \
+	    $(MAKE) -C "$(SDK)" clean OO_PS4_TOOLCHAIN="$(OO)" || true; \
+	fi
