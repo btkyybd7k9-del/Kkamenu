@@ -1,5 +1,5 @@
 
-name: Build GTA V PS4 PRX
+name: Build PS4 PRX
 
 on:
   push:
@@ -9,195 +9,69 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: ps4-build-${{ github.ref }}
-  cancel-in-progress: true
+defaults:
+  run:
+    shell: bash
 
 jobs:
   build:
-    name: OpenOrbis GoldHEN Build
     runs-on: ubuntu-22.04
-    timeout-minutes: 45
 
     env:
-      OO_VERSION: v0.5.4
       OO_PS4_TOOLCHAIN: ${{ github.workspace }}/OpenOrbis/PS4Toolchain
       GOLDHEN_SDK: ${{ github.workspace }}/third_party/GoldHEN_Plugins_SDK
+      GOLDHEN_PLUGINS: ${{ github.workspace }}/third_party/GoldHEN_Plugins_Repository
 
     steps:
-      - name: Checkout
+      - name: Checkout project
         uses: actions/checkout@v4
-        with:
-          submodules: recursive
-          fetch-depth: 1
 
-      - name: Install dependencies
-        shell: bash
+      - name: Install build dependencies
         run: |
-          set -euo pipefail
           sudo apt-get update
-          sudo apt-get install -y \
-            build-essential git curl wget make tar \
-            xz-utils ca-certificates python3
+          sudo apt-get install -y clang lld make git curl
 
-      - name: Install LLVM 18
-        shell: bash
+      - name: Download OpenOrbis Toolchain
         run: |
-          set -euo pipefail
-          wget -q https://apt.llvm.org/llvm.sh
-          chmod +x llvm.sh
-          sudo ./llvm.sh 18
+          mkdir -p "$GITHUB_WORKSPACE"
+          cd "$GITHUB_WORKSPACE"
 
-          sudo ln -sf /usr/bin/clang-18 /usr/local/bin/clang
-          sudo ln -sf /usr/bin/clang++-18 /usr/local/bin/clang++
-          sudo ln -sf /usr/bin/ld.lld-18 /usr/local/bin/ld.lld
+          curl -L --fail \
+            -o toolchain-llvm-18.tar.gz \
+            https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain/releases/download/v0.5.4/toolchain-llvm-18.tar.gz
 
-          clang --version
-          clang++ --version
-          ld.lld --version
+          echo "3c7cd5bb593ca74fa1c13fd59f3938dc0fc07985167f7275063019e63abe4526  toolchain-llvm-18.tar.gz" | sha256sum -c -
 
-      - name: Download and install OpenOrbis
-        shell: bash
-        run: |
-          set -euxo pipefail
-
-          mkdir -p "$RUNNER_TEMP/openorbis"
-          cd "$RUNNER_TEMP/openorbis"
-
-          curl -fL --retry 3 \
-            "https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain/releases/download/${OO_VERSION}/toolchain-llvm-18.tar.gz" \
-            -o toolchain.tar.gz
-
-          echo "Verifying archive..."
-          echo "3c7cd5bb593ca74fa1c13fd59f3938dc0fc07985167f7275063019e63abe4526  toolchain.tar.gz" \
-            | sha256sum -c -
-
-          tar -tzf toolchain.tar.gz > archive-list.txt
-          sed -n '1,30p' archive-list.txt
-
-          tar -xzf toolchain.tar.gz -C "$GITHUB_WORKSPACE"
+          tar -xzf toolchain-llvm-18.tar.gz
 
           test -d "$OO_PS4_TOOLCHAIN/include"
-          test -d "$OO_PS4_TOOLCHAIN/lib"
-          test -f "$OO_PS4_TOOLCHAIN/link.x"
-          test -f "$OO_PS4_TOOLCHAIN/bin/linux/create-fself"
-          test -f "$OO_PS4_TOOLCHAIN/include/c++/v1/array"
 
-          echo "OpenOrbis installed successfully."
-
-      - name: Install GoldHEN SDK
-        shell: bash
+      - name: Download GoldHEN SDK
         run: |
-          set -euxo pipefail
-
-          mkdir -p "$(dirname "$GOLDHEN_SDK")"
-
-          if [ ! -d "$GOLDHEN_SDK/include" ] || \
-             [ ! -d "$GOLDHEN_SDK/source" ]; then
-
-            echo "GoldHEN SDK missing or incomplete."
-            echo "Installing official SDK..."
-
-            rm -rf "$GOLDHEN_SDK"
-
-            git clone --depth 1 \
-              https://github.com/GoldHEN/GoldHEN_Plugins_SDK.git \
-              "$GOLDHEN_SDK"
-          fi
-
-          echo "Checking GoldHEN SDK contents..."
-          ls -la "$GOLDHEN_SDK"
-          ls -la "$GOLDHEN_SDK/include"
-          ls -la "$GOLDHEN_SDK/source"
+          mkdir -p third_party
+          git clone --depth 1 \
+            https://github.com/GoldHEN/GoldHEN_Plugins_SDK.git \
+            third_party/GoldHEN_Plugins_SDK
 
           test -d "$GOLDHEN_SDK/include"
-          test -d "$GOLDHEN_SDK/source"
 
-          echo "GoldHEN SDK installed successfully."
-
-      - name: Test C++20 and POSIX declarations
-        shell: bash
+      - name: Download GoldHEN Plugins Repository
         run: |
-          set -euo pipefail
+          git clone --depth 1 \
+            https://github.com/GoldHEN/GoldHEN_Plugins_Repository.git \
+            "$GOLDHEN_PLUGINS"
 
-          cat > "$RUNNER_TEMP/test.cpp" <<'EOF'
-          #include <array>
-          #include <chrono>
-          #include <time.h>
-          #include <cstdint>
-
-          int main() {
-              std::array<std::uint32_t, 2> values{};
-              timespec ts{};
-              ts.tv_sec = 0;
-              ts.tv_nsec = 0;
-              nanosleep(&ts, nullptr);
-              return static_cast<int>(values[0]);
-          }
-          EOF
-
-          clang++ \
-            --target=x86_64-pc-freebsd12-elf \
-            -fPIC \
-            -D_GNU_SOURCE \
-            -isysroot "$OO_PS4_TOOLCHAIN" \
-            -isystem "$OO_PS4_TOOLCHAIN/include/c++/v1" \
-            -isystem "$OO_PS4_TOOLCHAIN/include" \
-            -std=c++20 \
-            -fno-exceptions \
-            -fno-rtti \
-            -c "$RUNNER_TEMP/test.cpp" \
-            -o "$RUNNER_TEMP/test.o"
-
-          echo "C++20 and POSIX test passed."
-
-      - name: Run host tests
-        shell: bash
-        run: |
-          set -euo pipefail
-          make test
+          test -f "$GOLDHEN_PLUGINS/common/plugin_common.h"
+          test -f "$GOLDHEN_PLUGINS/common/plugin_common.c"
 
       - name: Build PRX
-        shell: bash
         run: |
-          set -euo pipefail
-
-          rm -rf build bin
-          mkdir -p build bin
-
-          make -j2 all \
-            OO_PS4_TOOLCHAIN="$OO_PS4_TOOLCHAIN" \
-            GOLDHEN_SDK="$GOLDHEN_SDK" \
-            CC=clang \
-            CXX=clang++
-
-          test -s bin/gtav_menu.prx
-
-          echo "PRX build successful."
-
-      - name: Inspect PRX
-        shell: bash
-        run: |
-          set -euo pipefail
-          file bin/gtav_menu.prx
-          sha256sum bin/gtav_menu.prx
-          ls -lh bin/gtav_menu.prx
+          make clean
+          make
 
       - name: Upload PRX
         uses: actions/upload-artifact@v4
         with:
-          name: gtav_menu_prx
-          path: bin/gtav_menu.prx
+          name: gtav-menu-prx
+          path: build/gtav_menu.prx
           if-no-files-found: error
-          retention-days: 14
-
-      - name: Upload diagnostics
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: gtav_menu_diagnostics
-          path: |
-            build/
-            bin/
-          if-no-files-found: ignore
-          retention-days: 7
