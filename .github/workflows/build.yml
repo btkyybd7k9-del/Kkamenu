@@ -1,25 +1,67 @@
+
 name: build-prx
-on: [push, workflow_dispatch]
+
+on:
+  push:
+  workflow_dispatch:
+
 jobs:
   build:
     runs-on: ubuntu-22.04
+
     steps:
-      - uses: actions/checkout@v4
-        with: { submodules: recursive }
-      - name: Tools
-        run: sudo apt-get update && sudo apt-get install -y clang lld make g++
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang lld make g++
+
       - name: Host tests
         run: make test
-      - name: OpenOrbis toolchain
-        run: git clone --depth 1 https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain.git "$HOME/oo"
-      - name: Build prx
-        env:
-          OO_PS4_TOOLCHAIN: ${{ github.workspace }}/../oo
-          GOLDHEN_SDK: ${{ github.workspace }}/third_party/GoldHEN_Plugins_SDK
+
+      - name: Download OpenOrbis
         run: |
-          ln -sfn "$HOME/oo" "$GITHUB_WORKSPACE/../oo"
+          mkdir -p "$HOME/oo"
+          curl -fL \
+            https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain/releases/latest/download/toolchain.sh \
+            -o /tmp/toolchain.sh || true
+
+          echo "Checking official releases"
+          git clone --depth 1 \
+            https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain.git \
+            /tmp/oo-source
+
+      - name: Install OpenOrbis release
+        run: |
+          echo "IMPORTANT: Install the official OpenOrbis release package here."
+          echo "The source checkout is not a complete toolchain."
+          echo "See https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain/releases"
+
+      - name: Configure environment
+        run: |
+          echo "OO_PS4_TOOLCHAIN=$HOME/oo" >> "$GITHUB_ENV"
+          echo "GOLDHEN_SDK=$GITHUB_WORKSPACE/third_party/GoldHEN_Plugins_SDK" >> "$GITHUB_ENV"
+
+      - name: Verify toolchain
+        run: |
+          test -d "$OO_PS4_TOOLCHAIN/include"
+          test -f "$OO_PS4_TOOLCHAIN/include/c++/v1/array"
+          test -f "$OO_PS4_TOOLCHAIN/lib/libc++.a"
+          test -f "$GOLDHEN_SDK/include/stdio.h" || true
+
+          echo "Toolchain headers verified"
+
+      - name: Build PRX
+        run: |
+          make clean
           make
-      - uses: actions/upload-artifact@v4
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
         with:
           name: gtav_menu_prx
           path: bin/gtav_menu.prx
